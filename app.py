@@ -26,6 +26,8 @@ def milestones(stat, highest):
         return [1, 2, 3]
     if stat in ("REB", "AST"):
         return [3, 5, 7, 10]
+    if stat == "PTS+AST":
+        return [6, 8, 10, 12]
     return list(range(5, max(int(highest), 10) // 5 * 5 + 1, 5))  # points and combos
 
 
@@ -76,7 +78,7 @@ def get_roster(team_id):
 
 # Lowest milestone worth a pick: anything easier usually pays very little
 PICK_FLOOR = {"PTS": 10, "REB": 3, "AST": 3, "3PM": 1,
-              "PTS+REB": 15, "PTS+AST": 15, "REB+AST": 5, "PTS+REB+AST": 20}
+              "PTS+REB": 15, "PTS+AST": 10, "REB+AST": 5, "PTS+REB+AST": 20}
 
 
 def smooth(hits, games):
@@ -148,7 +150,8 @@ def fetch_log(player_id):
 
 
 @st.cache_data(ttl=1800, show_spinner="Loading game logs...")
-def load_logs(player_ids):
+def load_logs(player_ids, stat_names):
+    # stat_names is part of the cache key: new stats never reuse old cached rows
     logs, errors = {}, []
     with ThreadPoolExecutor(max_workers=8) as pool:
         for pid, rows, err in pool.map(fetch_log, player_ids):
@@ -203,9 +206,9 @@ if not players:
     st.stop()
 
 ids = tuple(p["id"] for p in players)
-logs, errors = load_logs(ids)
+logs, errors = load_logs(ids, tuple(STATS))
 if errors:
-    load_logs.clear(ids)  # don't keep a partial result cached
+    load_logs.clear(ids, tuple(STATS))  # don't keep a partial result cached
     st.warning(f"{len(errors)} of {len(ids)} players failed to load. First error: {errors[0]}")
 
 table, recent, season = [], {}, {}
