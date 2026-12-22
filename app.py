@@ -87,7 +87,8 @@ def smooth(hits, games):
 
 
 def fair_odds(p):
-    return f"{-100 * p / (1 - p):+.0f}" if p >= 0.5 else f"{100 * (1 - p) / p:+.0f}"
+    """Decimal odds at which a bet with win chance p breaks even."""
+    return f"{1 / p:.2f}"
 
 
 def best_pick(df, min_rate):
@@ -300,8 +301,8 @@ pick = st.radio("Milestone", options, index=max(likely, default=0), horizontal=T
                 format_func=lambda m: f"{m}+", key=f"ms-{who}-{stat}-{window}")
 line = pick - 0.5  # dashed line sits just under the milestone
 odds = st.number_input(
-    "Odds (American, optional)", value=None, step=5, format="%d",
-    placeholder="e.g. -409", help="Type the price from your sportsbook.",
+    "Odds (decimal, optional)", min_value=1.01, value=None, step=0.05, format="%.2f",
+    placeholder="e.g. 1.25", help="Type the price from your sportsbook.",
 )
 
 hits = int((df[stat] >= pick).sum())
@@ -310,11 +311,7 @@ c1.metric(f"Hit {pick}+", f"{hits}/{len(df)}", f"{hits / len(df):.0%}", delta_co
 c2.metric("Average", f"{df[stat].mean():.1f}")
 c3.metric("Minimum", int(df[stat].min()))
 if odds is not None:
-    if abs(odds) < 100:
-        st.warning("American odds are +100 or higher, or -100 or lower.")
-    else:
-        need = -odds / (-odds + 100) if odds < 0 else 100 / (odds + 100)
-        st.info(f"Break-even at {odds:+.0f} is {need:.1%}. Hit rate in these games: {hits / len(df):.1%}.")
+    st.info(f"Break-even at {odds:.2f} is {1 / odds:.1%}. Hit rate in these games: {hits / len(df):.1%}.")
 
 # Oldest on the left, latest on the right
 chart = df.iloc[::-1].reset_index(drop=True)
