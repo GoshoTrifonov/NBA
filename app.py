@@ -308,11 +308,13 @@ for name, f in frames.items():
         row[f"{m}+"] = round(100 * (values >= m).mean())
     board.append(row)
 board = pd.DataFrame(board).sort_values([f"{target}+", "GP"], ascending=False)
+GREEN = "background-color: #1f9d55; color: white"
+styled = board.style.map(lambda v: GREEN if v > 85 else "", subset=[f"{m}+" for m in marks])
 st.dataframe(
-    board, hide_index=True, width="stretch",
+    styled, hide_index=True, width="stretch",
     column_config={f"{m}+": st.column_config.NumberColumn(format="%d%%") for m in marks},
 )
-st.caption("Percent of counted games where the player reached the milestone.")
+st.caption("Percent of counted games where the player reached the milestone. Green = above 85%.")
 
 # ── Player detail ─────────────────────────────────────────────────────────────
 st.subheader("Player detail")
