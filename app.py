@@ -91,7 +91,15 @@ def fair_odds(p):
     return f"{1 / p:.2f}"
 
 
-def best_pick(df, min_rate):
+def value_bets(picks, min_odds):
+    """Rows with typed odds of at least min_odds that beat the history's break-even, best first."""
+    rows = picks.dropna(subset=["Your odds"])
+    rows = rows[rows["Your odds"] >= min_odds].copy()
+    rows["Edge %"] = ((rows["p"] * rows["Your odds"] - 1) * 100).round(1)
+    return rows[rows["Edge %"] > 0].sort_values("Edge %", ascending=False)
+
+
+def best_pick(df, min_rate, min_odds):
     """Best milestone for one player (df = season games, newest first), or None."""
     best = None
     for stat, floor in PICK_FLOOR.items():
@@ -102,7 +110,7 @@ def best_pick(df, min_rate):
                 break
             if (last >= m).mean() >= min_rate and (values >= m).mean() >= min_rate - 0.1:
                 p = (smooth((last >= m).sum(), len(last)) + smooth((values >= m).sum(), len(values))) / 2
-                if best is None or p > best["p"]:
+                if p <= 1 / min_odds and (best is None or p > best["p"]):
                     best = {"p": p, "Pick": f"{stat} {m}+",
                             "Last 10": f"{(last >= m).sum()}/{len(last)}",
                             "Season": f"{(values >= m).sum()}/{len(values)}"}
@@ -239,23 +247,39 @@ if not table:
 st.subheader("⭐ Top picks")
 how_many = st.slider("How many players", 3, 10, 5)
 min_rate = st.slider("Min hit rate, last 10 (%)", 60, 100, 80, 5) / 100
+min_odds = st.number_input("Minimum odds (decimal)", min_value=1.0, value=1.20, step=0.05, format="%.2f")
 picks = []
 for name, (status, df_all) in season.items():
     if status == "Out" or len(df_all) < 10:
         continue
     if (datetime.now(TORONTO_TZ) - df_all["when"].iloc[0]).days > 10:
         continue  # has not played lately
-    pick = best_pick(df_all, min_rate)
+    pick = best_pick(df_all, min_rate, min_odds)
     if pick:
         picks.append({"Player": name, **pick, "Status": status})
 if picks:
     top = pd.DataFrame(picks).sort_values("p", ascending=False).head(how_many)
     top["Bet only if odds beat"] = top["p"].map(fair_odds)
-    st.dataframe(top.drop(columns="p"), hide_index=True, width="stretch")
+    top["Your odds"] = float("nan")
+    top = top.reset_index(drop=True)
+    st.caption("Type your sportsbook's price in the Your odds column.")
+    edited = st.data_editor(
+        top, hide_index=True, width="stretch",
+        column_order=["Player", "Pick", "Your odds", "Bet only if odds beat", "Last 10", "Season", "Status"],
+        disabled=[c for c in top.columns if c != "Your odds"],
+        column_config={"Your odds": st.column_config.NumberColumn(min_value=1.01, step=0.01, format="%.2f")},
+        key="odds-" + "|".join(top["Player"] + top["Pick"]),  # new list, empty odds
+    )
+    good = value_bets(edited, min_odds)
+    if not good.empty:
+        st.markdown("**✅ Worth a look, best value first**")
+        st.dataframe(good[["Player", "Pick", "Your odds", "Edge %"]], hide_index=True, width="stretch")
+    elif edited["Your odds"].notna().any():
+        st.info("None of the typed prices is high enough.")
     st.caption("Uses season and last 10 games, one pick per player. Skips players listed Out, "
                "with under 10 games, or no game in 10 days. Check the injury report before betting.")
 else:
-    st.info("No player passes these rules. Lower the hit rate or pick more games.")
+    st.info("No player passes these rules. Lower the hit rate or minimum odds, or pick more games.")
 
 # ── Summary table ─────────────────────────────────────────────────────────────
 st.subheader("This season" if n_games is None else f"Last {window} games")
