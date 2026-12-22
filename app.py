@@ -26,7 +26,7 @@ def milestones(stat, highest):
         return [1, 2, 3]
     if stat in ("REB", "AST"):
         return [3, 5, 7, 10]
-    if stat == "PTS+AST":
+    if stat == "REB+AST":
         return [6, 8, 10, 12]
     return list(range(5, max(int(highest), 10) // 5 * 5 + 1, 5))  # points and combos
 
@@ -78,7 +78,7 @@ def get_roster(team_id):
 
 # Lowest milestone worth a pick: anything easier usually pays very little
 PICK_FLOOR = {"PTS": 10, "REB": 3, "AST": 3, "3PM": 1,
-              "PTS+REB": 15, "PTS+AST": 10, "REB+AST": 5, "PTS+REB+AST": 20}
+              "PTS+REB": 15, "PTS+AST": 15, "REB+AST": 6, "PTS+REB+AST": 20}
 
 
 def smooth(hits, games):
