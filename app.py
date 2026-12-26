@@ -358,8 +358,10 @@ st.subheader("Milestone board")
 board_stat = st.radio("Milestone stat", ALL_STATS, horizontal=True)
 frames = {k: with_stat(v, board_stat) for k, v in recent.items()}
 marks = milestones(board_stat, max(f[board_stat].max() for f in frames.values()))
-target = st.selectbox("Sort by", marks, format_func=lambda m: f"{m}+",
+target = st.selectbox("Milestone", marks, format_func=lambda m: f"{m}+",
                       index=min(1, len(marks) - 1), key=f"sort-{board_stat}")
+only_perfect = st.toggle("Only players with 100% at this milestone")
+min_games = st.slider("Min games played", 1, 15, 5, help="Hides 100% records built on only a few games.")
 board = []
 for name, f in frames.items():
     values = f[board_stat]
@@ -368,7 +370,12 @@ for name, f in frames.items():
     for m in marks:
         row[f"{m}+"] = round(100 * (values >= m).mean())
     board.append(row)
-board = pd.DataFrame(board).sort_values([f"{target}+", "GP"], ascending=False)
+board = pd.DataFrame(board, columns=["Player", "GP", "Every game"] + [f"{m}+" for m in marks])
+board = board[board["GP"] >= min_games]
+if only_perfect:
+    board = board[board[f"{target}+"] == 100]
+board = board.sort_values([f"{target}+", "GP"], ascending=False)
+st.caption(f"{len(board)} players shown.")
 GREEN = "background-color: #1f9d55; color: white"
 styled = board.style.map(lambda v: GREEN if v > 85 else "", subset=[f"{m}+" for m in marks])
 st.dataframe(
