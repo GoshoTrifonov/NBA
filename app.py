@@ -117,7 +117,7 @@ def odds_call(path, key, **params):
     return r
 
 
-def load_odds(games, key):
+def load_odds(games, key, stats):
     """Return {(player, stat, milestone): [prices]} and the credits left."""
     events = odds_call("/events", key).json()
     prices, left, missing = {}, None, []
@@ -129,7 +129,8 @@ def load_odds(games, key):
             missing.append(game["label"])
             continue
         r = odds_call(f"/events/{event['id']}/odds", key, regions="us",
-                      markets=",".join(MARKETS), oddsFormat="decimal")
+                      markets=",".join(m for m, st_name in MARKETS.items() if st_name in stats),
+                      oddsFormat="decimal")
         left = r.headers.get("x-requests-remaining", left)
         found = False
         for book in r.json().get("bookmakers", []):
@@ -147,7 +148,7 @@ def load_odds(games, key):
     return prices, left, missing
 
 
-def best_bets(season, prices, min_rate, min_odds):
+def best_bets(season, prices, min_rate, min_odds, stats):
     """One best-value bet per player, strongest first."""
     bets = []
     for name, (status, df_all) in season.items():
@@ -156,7 +157,7 @@ def best_bets(season, prices, min_rate, min_odds):
         if (datetime.now(TORONTO_TZ) - df_all["when"].iloc[0]).days > 10:
             continue
         player, best = clean_name(name.rsplit(" (", 1)[0]), None
-        for stat, floor in PICK_FLOOR.items():
+        for stat, floor in [(k, v) for k, v in PICK_FLOOR.items() if k in stats]:
             values = with_stat(df_all, stat)[stat]
             last = values.head(10)
             for m in milestones(stat, values.max()):
@@ -178,6 +179,37 @@ def best_bets(season, prices, min_rate, min_odds):
         if best:
             bets.append(best)
     return sorted(bets, key=lambda b: b["Edge %"], reverse=True)
+
+
+def safest_bets(season, stats):
+    """One pick per player: hit in all of the last 10 and at least 80% of the season."""
+    picks = []
+    for name, (status, df_all) in season.items():
+        if status == "Out" or len(df_all) < 10:
+            continue
+        if (datetime.now(TORONTO_TZ) - df_all["when"].iloc[0]).days > 10:
+            continue
+        best = None
+        for stat, floor in [(k, v) for k, v in PICK_FLOOR.items() if k in stats]:
+            values = with_stat(df_all, stat)[stat]
+            last = values.head(10)
+            marks = [m for m in milestones(stat, values.max()) if m >= floor and last.min() >= m]
+            if not marks:
+                continue
+            m = max(marks)
+            hits = int((values >= m).sum())
+            if hits / len(values) < 0.8:
+                continue
+            # how far the average sits above the milestone, compared with the usual swing
+            cushion = (values.mean() - m) / max(values.std(), 1)
+            key = (smooth(hits, len(values)), cushion)
+            if best is None or key > best[0]:
+                best = (key, {"Player": name, "Pick": f"{stat} {m}+",
+                              "Season": f"{hits}/{len(values)}", "Lowest last 10": int(last.min()),
+                              "Average": round(values.mean(), 1), "Status": status})
+        if best:
+            picks.append(best)
+    return [row for _, row in sorted(picks, key=lambda x: x[0], reverse=True)]
 
 
 def parse_gamelog(data):
@@ -240,6 +272,10 @@ min_minutes = st.sidebar.slider("Min average minutes", 0, 35, 20)
 skip_short = st.sidebar.slider(
     "Ignore games under X minutes", 0, 20, 10,
     help="Stops an early injury exit from wrecking a player's minimum.",
+)
+bet_types = st.sidebar.multiselect(
+    "Bet types", list(PICK_FLOOR), default=list(PICK_FLOOR),
+    help="Used by Best bets and Top 10. Fewer types means fewer odds credits.",
 )
 if st.sidebar.button("🔄 Refresh data"):
     st.cache_data.clear()
@@ -316,12 +352,12 @@ how_many = st.slider("How many players", 1, 10, 3)
 min_rate = st.slider("Min hit rate, last 10 (%)", 60, 100, 80, 5) / 100
 min_odds = st.number_input("Minimum odds (decimal)", min_value=1.0, value=1.20, step=0.05, format="%.2f")
 
-st.caption(f"Getting odds uses up to {len(MARKETS) * len(chosen)} Odds API credits for the games picked.")
-if st.button("💰 Get odds", type="primary", disabled=not odds_key):
+st.caption(f"Getting odds uses up to {len(bet_types) * len(chosen)} Odds API credits for the games picked.")
+if st.button("💰 Get odds", type="primary", disabled=not (odds_key and bet_types)):
     try:
-        prices, left, missing = load_odds([by_label[c] for c in chosen], odds_key)
+        prices, left, missing = load_odds([by_label[c] for c in chosen], odds_key, bet_types)
         st.session_state["odds"] = {"for": (date, tuple(chosen)), "prices": prices,
-                                    "left": left, "missing": missing,
+                                    "left": left, "missing": missing, "stats": set(bet_types),
                                     "at": datetime.now(TORONTO_TZ).strftime("%I:%M %p")}
     except Exception as exc:
         msg = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
@@ -334,13 +370,26 @@ if loaded and loaded["for"] == (date, tuple(chosen)):
     st.caption(f"Odds from {loaded['at']}. Credits left: {loaded['left'] or 'unknown'}.")
     if loaded["missing"]:
         st.warning("No player odds yet for: " + ", ".join(loaded["missing"]))
-    bets = best_bets(season, loaded["prices"], min_rate, min_odds)
+    new_types = [t for t in bet_types if t not in loaded["stats"]]
+    if new_types:
+        st.info("Tap Get odds again to include: " + ", ".join(new_types))
+    bets = best_bets(season, loaded["prices"], min_rate, min_odds, bet_types)
     if bets:
         st.dataframe(pd.DataFrame(bets[:how_many]), hide_index=True, width="stretch")
         st.caption("Typical (median) US sportsbook price, so check yours. Edge compares past hit rate "
                    "with the price. A large edge often means news the past games don't show.")
     elif loaded["prices"]:
         st.info("No bet today: no price is good enough for these rules.")
+
+# ── Top 10 without odds ───────────────────────────────────────────────────────
+st.subheader("🔒 Top 10 safest (no odds)")
+safe_picks = safest_bets(season, bet_types)[:10]
+if safe_picks:
+    st.dataframe(pd.DataFrame(safe_picks), hide_index=True, width="stretch")
+    st.caption("Hit in all of the last 10 games and at least 80% of the season. Best season record first, "
+               "then the biggest cushion above the milestone. Safe picks usually pay little.")
+else:
+    st.info("No player passes these rules for the games picked.")
 
 # ── Summary table ─────────────────────────────────────────────────────────────
 st.subheader("This season" if n_games is None else f"Last {window} games")
