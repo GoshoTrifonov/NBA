@@ -384,6 +384,31 @@ st.dataframe(
 )
 st.caption("Percent of counted games where the player reached the milestone. Green = above 85%.")
 
+# ── All 100% milestones ───────────────────────────────────────────────────────
+st.subheader("💯 All 100% milestones")
+game_of = {abbr: (i, c.split(" - ")[0])
+           for i, c in enumerate(sorted(chosen, key=list(by_label).index))
+           for _, abbr in by_label[c]["teams"]}
+perfect = []
+for name, f in recent.items():
+    if len(f) < min_games:
+        continue
+    hits = {}
+    for stat_name in ALL_STATS:
+        values = with_stat(f, stat_name)[stat_name]
+        safe = [m for m in milestones(stat_name, values.max()) if values.min() >= m]
+        hits[stat_name] = f"{max(safe)}+" if safe else ""
+    if any(hits.values()):
+        order, game = game_of[name.rsplit("(", 1)[1].rstrip(")")]
+        perfect.append({"order": order, "Game": game, "Player": name, "GP": len(f), **hits})
+if perfect:
+    perfect = pd.DataFrame(perfect).sort_values(["order", "Player"]).drop(columns="order")
+    st.dataframe(perfect, hide_index=True, width="stretch")
+    st.caption("Highest milestone reached in every counted game; all lower ones count too. "
+               "Uses the Min games played slider above.")
+else:
+    st.info("No player has a 100% milestone with these filters.")
+
 # ── Player detail ─────────────────────────────────────────────────────────────
 st.subheader("Player detail")
 who = st.selectbox("Player", sorted(recent))
