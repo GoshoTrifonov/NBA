@@ -6,6 +6,7 @@ Data: ESPN public (unofficial) endpoints. No API key needed.
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
+from math import log, prod
 from statistics import median
 from unicodedata import normalize
 from zoneinfo import ZoneInfo
@@ -212,6 +213,60 @@ def safest_bets(season, stats):
     return [row for _, row in sorted(picks, key=lambda x: x[0], reverse=True)]
 
 
+def parlay_legs(season, prices, min_rate, stats, game_of):
+    """Every priced bet that passes the hit-rate rules; prices under 1.10 add too little."""
+    legs = []
+    for name, (status, df_all) in season.items():
+        if status == "Out" or len(df_all) < 10:
+            continue
+        if (datetime.now(TORONTO_TZ) - df_all["when"].iloc[0]).days > 10:
+            continue
+        player, team = name.rsplit(" (", 1)
+        for stat in stats:
+            values = with_stat(df_all, stat)[stat]
+            last = values.head(10)
+            for m in milestones(stat, values.max()):
+                books = prices.get((clean_name(player), stat, m))
+                if not books:
+                    continue
+                price = round(median(books), 2)
+                if price < 1.10 or (last >= m).mean() < min_rate or (values >= m).mean() < min_rate - 0.1:
+                    continue
+                prob = (smooth((last >= m).sum(), len(last)) + smooth((values >= m).sum(), len(values))) / 2
+                legs.append({"Player": name, "Pick": f"{stat} {m}+", "Odds": price, "p": prob,
+                             "Game": game_of[team.rstrip(")")], "Status": status,
+                             "Last 10": f"{(last >= m).sum()}/{len(last)}",
+                             "Season": f"{(values >= m).sum()}/{len(values)}"})
+    return legs
+
+
+def build_parlay(legs, low, high, max_legs, per_game):
+    """Most likely set of 2+ legs (one per player) with total odds from low to high, or None."""
+    by_player = {}
+    for leg in legs:
+        by_player.setdefault(leg["Player"], []).append(leg)
+    # states: (number of legs, total odds bucket, legs per game) -> (chance, odds, legs)
+    states = {(0, 0, ()): (1.0, 1.0, [])}
+    for options in by_player.values():
+        new = dict(states)
+        for (n, _, games), (chance, total, picked) in states.items():
+            if n == max_legs:
+                continue
+            for leg in options:
+                odds = total * leg["Odds"]
+                if odds > high or games.count(leg["Game"]) >= per_game:
+                    continue
+                key = (n + 1, int(log(odds) * 200), tuple(sorted(games + (leg["Game"],))))
+                if key not in new or chance * leg["p"] > new[key][0]:
+                    new[key] = (chance * leg["p"], odds, picked + [leg])
+        # keep the search small on a full day of games
+        states = dict(sorted(new.items(), key=lambda x: x[1][0] ** (1 / max(log(x[1][1]), 0.05)),
+                             reverse=True)[:2000])
+        states[(0, 0, ())] = (1.0, 1.0, [])
+    done = [v for v in states.values() if len(v[2]) >= 2 and low <= v[1] <= high]
+    return max(done, key=lambda v: v[0])[2] if done else None
+
+
 def parse_gamelog(data):
     """Turn ESPN's gamelog response into one row per game, newest first."""
     labels = data.get("labels", [])
@@ -380,6 +435,28 @@ if loaded and loaded["for"] == (date, tuple(chosen)):
                    "with the price. A large edge often means news the past games don't show.")
     elif loaded["prices"]:
         st.info("No bet today: no price is good enough for these rules.")
+
+    st.subheader("🎰 Parlay")
+    c1, c2 = st.columns(2)
+    low = c1.number_input("Total odds from", min_value=1.5, value=3.75, step=0.25, format="%.2f")
+    high = c2.number_input("Total odds to", min_value=1.5, value=4.25, step=0.25, format="%.2f")
+    max_legs = st.slider("Max legs", 2, 10, 6)
+    per_game = st.slider("Max legs from one game", 1, 6, 2)
+    team_game = {abbr: c.split(" - ")[0] for c in chosen for _, abbr in by_label[c]["teams"]}
+    legs = parlay_legs(season, loaded["prices"], min_rate, bet_types, team_game)
+    parlay = build_parlay(legs, low, high, max_legs, per_game)
+    if parlay:
+        total = prod(leg["Odds"] for leg in parlay)
+        chance = prod(leg["p"] for leg in parlay)
+        st.dataframe(pd.DataFrame(parlay).drop(columns="p"), hide_index=True, width="stretch")
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Total odds", f"{total:.2f}")
+        c2.metric("Chance from past games", f"{chance:.0%}")
+        c3.metric("Needed to break even", f"{1 / total:.0%}")
+        st.caption("Total multiplies typical prices. Your sportsbook may pay less, especially for "
+                   "two legs from one game. The real chance is likely lower than past games suggest.")
+    else:
+        st.info("No parlay fits these rules. Try more games, more legs, or a lower hit rate.")
 
 # ── Top 10 without odds ───────────────────────────────────────────────────────
 st.subheader("🔒 Top 10 safest (no odds)")
